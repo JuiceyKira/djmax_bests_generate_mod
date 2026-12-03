@@ -549,14 +549,17 @@ def replay_view(username: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     events = _with_row_gains(events)
     events = (events.sort_values(_SORT_KEYS, ascending=False, kind='stable')
               .reset_index(drop=True))
+    # newest first, so a consumer that wants a mode's closing value can take its first row
     return events, events[['datetime', 'button', 'total_djpower']].reset_index(drop=True)
 
 
 def _with_row_gains(frame: pd.DataFrame) -> pd.DataFrame:
     """The play-component gain a row shows: within a constant era it is the exact total
     difference (bit-identical to a from-scratch replay); at an era boundary (the previous
-    row carries a different maxpower) the official step is excluded by exact algebra over
-    the stored columns. A mode's first event counts from zero."""
+    row carries a different maxpower) the mode's total is first restated into this row's era
+    (`prev_total × prev_maxpower / row.maxpower`) and then differenced, so the coefficient
+    step drops out and what remains is the raw-point change — newTab and level recomputes
+    included — valued at the new coefficient. A mode's first event counts from zero."""
     frame = frame.copy()
     gains = []
     for row in frame.itertuples():
@@ -566,10 +569,12 @@ def _with_row_gains(frame: pd.DataFrame) -> pd.DataFrame:
         elif _as_decimal(prev_mp) == _as_decimal(row.maxpower):
             gains.append(row.total_djpower - _as_decimal(prev_total))
         else:
-            raw = row.total_djpower * row.maxpower / _SCALE
-            prev_raw = _as_decimal(prev_total) * _as_decimal(prev_mp) / _SCALE
+            # restate the previous era's closing total into this row's era, then diff — the
+            # literal form of "convert the old total, then subtract", with a single division by
+            # the row's own maxpower instead of multiplying by a truncated 10000/mp twice
             gains.append(util.cut_digits(
-                (raw - prev_raw) * _convert_from_maxpower(row.maxpower), 4))
+                row.total_djpower - _as_decimal(prev_total) * _as_decimal(prev_mp)
+                / _as_decimal(row.maxpower), 4))
     frame['total_gain'] = gains
     return frame
 
@@ -670,7 +675,11 @@ def snapshot_view(username: str, texts: dict) -> tuple[pd.DataFrame, pd.DataFram
             gains[event.Index] = total - previous
             previous = total
             events.at[event.Index, 'total_djpower'] = total
-    totals = pd.DataFrame(totals_rows, columns=['datetime', 'button', 'total_djpower'])
+    # newest first, the same contract replay_view's totals follow, so a consumer that wants a
+    # mode's closing value takes its first row (reversing the walk's own order — not sorting by
+    # datetime, which would leave a tie group of one timestamp in the wrong internal order)
+    totals = (pd.DataFrame(totals_rows, columns=['datetime', 'button', 'total_djpower'])
+              .iloc[::-1].reset_index(drop=True))
     return events.reset_index(drop=True), totals, gains
 
 

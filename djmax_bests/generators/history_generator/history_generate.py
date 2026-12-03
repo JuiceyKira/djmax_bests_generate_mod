@@ -154,9 +154,22 @@ def _mode_total_gains(totals, prefer=None) -> dict:
     `prefer` (a date) is given, the latest such day on or before it. Both numbers follow that day,
     so tracing back into the past shows the totals and tiers the modes stood at *then*, not today's:
     the total is the mode's last value on or before the day — its closing total that day, or the
-    total it still carried if it did not play — and the gain is that day's last value minus the
-    last one before it (0 when the mode did not play that day, since its closing total did not
-    move). A mode with no records up to that day reports (0, None).
+    total it still carried if it did not play — and the gain is that day's closing total minus the
+    closing total of the day before it (0 when the mode did not play that day, since its closing
+    total did not move). A mode with no records up to that day reports (0, None).
+
+    The gain is the movement of the number the player sees, each side taken as it was stamped — so
+    on a day that also carried a maxpower change it is NOT "the raw points earned": the game's own
+    total moves with the coefficient too (a lower maxpower raises it), and the in-game comparison
+    before and after the update is exactly this difference. No era's stamp is rewritten; a reader
+    that wants raw points instead has to restate both sides (`total × maxpower / _SCALE`), which is
+    what `history._with_row_gains` does for the per-row increments.
+
+    `totals` arrives newest first (replay_view reverses the replay order), so the FIRST row of a
+    date-filtered prefix is the LAST row the walk processed — which is what a closing total means.
+    Sorting by datetime and taking the tail would instead pick an arbitrary row of the tie group:
+    every adjustment row of one observation shares that datetime, and such a group steps through a
+    whole stretch of the mode's totals as it is replayed.
     """
     if totals.empty:
         return {bmode: (Decimal(0), None) for bmode in BMODES}
@@ -166,19 +179,18 @@ def _mode_total_gains(totals, prefer=None) -> dict:
 
     info = {}
     for bmode in BMODES:
-        series = totals[totals['button'] == bmode].sort_values('datetime', kind='stable')
+        series = totals[totals['button'] == bmode]
         up_to_day = series[series['datetime'].dt.date <= day]
         if up_to_day.empty:                         # the mode had not played yet by that day
             info[bmode] = (Decimal(0), None, False)
             continue
-        total = up_to_day.iloc[-1]['total_djpower']
-        played = up_to_day[up_to_day['datetime'].dt.date == day]
-        if played.empty:                            # the mode has played, but not on that day
-            info[bmode] = (total, Decimal(0), False)
+        closing = up_to_day.iloc[0]['total_djpower']
+        if not (series['datetime'].dt.date == day).any():   # played, but not on that day
+            info[bmode] = (closing, Decimal(0), False)
             continue
         before = series[series['datetime'].dt.date < day]
-        start = before.iloc[-1]['total_djpower'] if len(before) else Decimal(0)
-        info[bmode] = (total, util.cut_digits(played.iloc[-1]['total_djpower'] - start, 4), True)
+        start = before.iloc[0]['total_djpower'] if len(before) else Decimal(0)
+        info[bmode] = (closing, util.cut_digits(closing - start, 4), True)
     return info
 
 
@@ -190,15 +202,16 @@ def _mode_totals_snapshot(totals) -> dict:
     the totals are the snapshot's final values, not a day's closing ones. `played` still follows
     the one day the one-day window reports — the latest day holding a record in any mode, the
     same day _target_day resolves for the rows — so a mode without a record on it draws grey
-    exactly as it does on the local path.
+    exactly as it does on the local path. `totals` arrives newest first here too, so the mode's
+    final value is its FIRST row (see _mode_total_gains).
     """
     if totals is None or totals.empty:
         return {bmode: (Decimal(0), None, False) for bmode in BMODES}
     day = _target_day(totals)
     info = {}
     for bmode in BMODES:
-        series = totals[totals['button'] == bmode].sort_values('datetime', kind='stable')
-        total = series.iloc[-1]['total_djpower'] if len(series) else Decimal(0)
+        series = totals[totals['button'] == bmode]
+        total = series.iloc[0]['total_djpower'] if len(series) else Decimal(0)
         played = bool((series['datetime'].dt.date == day).any())
         info[bmode] = (total, None, played)
     return info
