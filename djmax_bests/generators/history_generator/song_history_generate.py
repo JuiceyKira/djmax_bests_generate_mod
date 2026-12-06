@@ -16,7 +16,8 @@ record) and the djpower result with the top-70/30 greying plus the mode-total in
 caused; the left side is the play's own timestamp. A thin separator divides the rows.
 
 Between the two, a compact stats band, wedged into the header block's lower-left free space —
-under the song info, left of the radar, above the list: the best rate the list holds on its left,
+under the song info, left of the radar, above the list: the best rate the list holds, with its
+rank badge, on its left,
 and on its right when the chart's firsts happened — its first perfect play (FIRST PP), its first
 max combo (FIRST MC) and its first play record (FIRST CLEAR). The band needs rows, so a chart with
 no plays draws none, and the stamps reach only as far back as the list does (the log's depth; on
@@ -65,6 +66,8 @@ STATS_Y = 400           # the rate / firsts band: inside the header's lower-left
 STATS_ROW_H = 60        # the line pitch of that band's three FIRST_* rows
 STATS_LABEL_X = 1200    # the FIRST_* labels, right aligned (the radar starts at 1560)
 STATS_TIME_X = 1520     # their timestamps, right aligned a little short of the radar
+BEST_RATE_RANK_SIZE = 60  # the best rate's rank badge, a size up from the play rows' 37 px
+BEST_RATE_RANK_GAP = 14   # between that badge and the best rate's digits
 HEADER_ROW_H = 58       # the record list's column header
 
 GREY = (170, 170, 170)
@@ -244,7 +247,8 @@ def _draw_stats_band(canvas: Image.Image, progression: pd.DataFrame, y: int) -> 
     free space the header block has left under its identity column and beside the radar, so it
     costs the chart no height of its own.
 
-    Left: RATE and the best score the list holds. Right, one line each, right aligned short of
+    Left: RATE and the best score the list holds, with the score's rank badge beside it. Right,
+    one line each, right aligned short of
     the radar: the chart's first perfect play (score 100), its first max combo and its first play
     record — the earliest row of the list that satisfies each, stamped the way the rows stamp
     themselves, with `-` for one the list never reached. `_render` draws this band only when the
@@ -255,10 +259,19 @@ def _draw_stats_band(canvas: Image.Image, progression: pd.DataFrame, y: int) -> 
     draw = ImageDraw.Draw(canvas)
 
     best = float(progression['score'].max())
+    best_text = f'{best:.2f}%'
+    best_font = hg.font_bd.font_variant(size=70)
     draw.text((LEFT + 750, y + 50), 'BEST RATE', font=hg.font_bd.font_variant(size=42),
               fill='white', anchor='rm')
-    draw.text((LEFT + 750, y + 125), f'{best:.2f}%', font=hg.font_bd.font_variant(size=70),
+    draw.text((LEFT + 750, y + 125), best_text, font=best_font,
               fill=PERFECT_RED if best == 100 else 'white', anchor='rm')
+    # the best rate carries the play rows' rank badge, a size up and centred on the digits: both
+    # its column and its centre come from the rate text itself, so no guessed offset drifts
+    left, top, _, bottom = draw.textbbox((LEFT + 750, y + 125), best_text, font=best_font,
+                                         anchor='rm')
+    canvas.alpha_composite(hg._rank_icon(best, BEST_RATE_RANK_SIZE),
+                           (left - BEST_RATE_RANK_GAP - BEST_RATE_RANK_SIZE,
+                            round((top + bottom - BEST_RATE_RANK_SIZE) / 2)))
     
     draw.text((LEFT + 300, y + 50), 'PLAY COUNT', font=hg.font_bd.font_variant(size=42),
               fill='white', anchor='rm')
@@ -287,7 +300,7 @@ def _draw_column_header(canvas: Image.Image, y: int) -> None:
     font = hg.font_bd.font_variant(size=40)
     center = y + HEADER_ROW_H / 2
     draw.text((LEFT + 160, center), 'PLAYED AT', font=font, fill='white', anchor='lm')
-    draw.text((1360 + 134 / 2, center), 'RATE', font=font, fill='white', anchor='mm')
+    draw.text((hg.RATE_X + 134 / 2, center), 'RATE', font=font, fill='white', anchor='mm')
     draw.text((1790 + 146 / 2, center), 'DJPOWER', font=font, fill='white', anchor='mm')
 
 
@@ -312,8 +325,11 @@ def _draw_play_row(canvas: Image.Image, row, y: int, index: int,
     elif row.max_combo:
         canvas.alpha_composite(hg._counter_mc, (1245, y + (ROW_H - 70) // 2))
 
+    # the rate's rank badge, exactly as the main history chart draws it
+    hg._draw_rank_icon(canvas, row.score, y)
+
     score_color = PERFECT_RED if row.score == 100 else 'white'
-    draw.text((1360, center), f'{float(row.score):.2f}%',
+    draw.text((hg.RATE_X, center), hg._rate_text(row.score),
               font=hg.font_bd.font_variant(size=40), fill=score_color, anchor='lm')
     if show_deltas:
         if row.prev_score != row.prev_score:        # NaN: the chart's first record

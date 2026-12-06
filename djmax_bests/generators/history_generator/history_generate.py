@@ -16,8 +16,9 @@ signature/info line; then
      perfect.png) on its right, the record list's column header (TITLE / RATE / DJPOWER), and that
      day's plays, newest first — one row each: button badge with the play's local time
      (TIMEZONE) beneath it — a '+' prefixes the time when the local date has overflowed the
-     section's day — cover, pattern badge, title on the left; MC/PP counter, score (result +
-     increment) and djpower (result) plus the mode-total increase the play caused on the right.
+     section's day — cover, pattern badge, title on the left; MC/PP counter, the score's rate
+     rank badge (assets/rank, chosen by the rate bands below), score (result + increment) and
+     djpower (result) plus the mode-total increase the play caused on the right.
 
 Two windows pick which plays those sections hold, both sliced from the newest play backwards:
 `recent100 = True` takes the latest MAX_ROWS plays; `recent100 = False` takes one whole play day —
@@ -74,6 +75,18 @@ BMODES = (4, 5, 6, 8)
 PATTERN_COLORS = {'NM': '#F0A62E', 'HD': '#EA7F42',
                   'MX': '#E8506E', 'SC': '#AB54D6'}
 
+# The rate rank badges drawn left of each row's rate: one asset per band, from assets/rank/,
+# each file named after the band it stands for. A rate takes the first band its value reaches
+# (>= the band's lower bound); rank_c catches what is left (rate < 80). The assets are 37 px
+# and are drawn at that size, so the badge keeps its own crisp pixels.
+RANK_PATH = os.path.join(ASSETS_PATH, 'rank')
+RANK_ICON_SIZE = 37
+RANK_ICON_GAP = 7             # between the badge's right edge and the rate's left edge
+RATE_X = 1360                 # the rate column's left edge (see _draw_record_row)
+RANK_BANDS = ((99.5, 'rank_s3'), (99, 'rank_s2'), (98, 'rank_s1'), (97, 'rank_s'),
+              (96, 'rank_a3'), (94, 'rank_a2'), (92, 'rank_a1'), (90, 'rank_a'),
+              (80, 'rank_b'))
+
 # the timezone row times are displayed in (the day sections themselves stay on the stored
 # UTC days; a row whose local date overflows the section's day gets a '+' before its time)
 # Change this will also change song_history_generate's timezone
@@ -89,6 +102,7 @@ _icon_mc = Image.open(os.path.join(ASSETS_PATH, 'max_combo.png')).convert('RGBA'
 _icon_pp = Image.open(os.path.join(ASSETS_PATH, 'perfect.png')).convert('RGBA')
 _background = Image.open(os.path.join(ASSETS_PATH, 'loop.png')).convert('RGBA')
 _logo = Image.open(os.path.join(ASSETS_PATH, 'logo.png')).convert('RGBA')
+_rank_icons: dict[tuple[str, int], Image.Image] = {}
 
 
 # ======================================================================
@@ -382,7 +396,7 @@ def _draw_column_header(canvas: Image.Image, y: int) -> None:
     font = font_bd.font_variant(size=40)
     center = y + HEADER_ROW_H / 2
     draw.text((LEFT + 312, center), 'TITLE', font=font, fill='white', anchor='lm')
-    draw.text((1360 + 134 / 2, center), 'RATE', font=font, fill='white', anchor='mm')
+    draw.text((RATE_X + 134 / 2, center), 'RATE', font=font, fill='white', anchor='mm')
     draw.text((1790 + 146 / 2, center), 'DJPOWER', font=font, fill='white', anchor='mm')
 
 
@@ -433,10 +447,13 @@ def _draw_record_row(canvas: Image.Image, row, cover: Image.Image, y: int,
     elif row.max_combo:
         canvas.alpha_composite(_counter_mc, (1245, y + (ROW_H - 70) // 2))
 
+    # the rate's rank badge, in the lane between the counter and the rate
+    _draw_rank_icon(canvas, row.score, y)
+
     # One layout for both paths — the column positions are the delta layout's; a snapshot simply
     # has nothing to put in the increment columns, so those stay empty instead of shifting the
     # score and djpower left.
-    draw.text((1360, y + ROW_H / 2 - 2), f'{float(row.score):.2f}%',
+    draw.text((RATE_X, y + ROW_H / 2 - 2), _rate_text(row.score),
               font=font_bd.font_variant(size=40), fill=(232, 76, 61) if row.score == 100 else 'white', anchor='lm')
     if show_deltas:
         if row.prev_score != row.prev_score:        # NaN: the chart's first record (244, 106, 138)
@@ -541,6 +558,52 @@ def _badge(canvas: Image.Image, x: int, y: int, w: int, h: int,
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle([x, y, x + w, y + h], radius=10, fill=color)
     draw.text((x + w / 2, y + h / 2 - 2), text, font=font, fill='white', anchor='mm')
+
+
+def _rate_band(score: float) -> str:
+    """Which rank asset a rate takes: the first band whose lower bound it reaches (bands run
+    from the highest down), so 99.5 and up is rank_s3 and anything under 80 falls through to
+    rank_c."""
+    for lower, name in RANK_BANDS:
+        if score >= lower:
+            return name
+    return 'rank_c'
+
+
+def _rank_icon(score: float, size: int = RANK_ICON_SIZE) -> Image.Image:
+    """The rate's rank badge for `score`, drawn `size` pixels square: loaded once per band and
+    size, resized once, so every caller draws the same crisp badge (the play rows use the
+    asset's native 37 px, the single-chart header a larger one)."""
+    name = _rate_band(float(score))
+    key = (name, size)
+    icon = _rank_icons.get(key)
+    if icon is None:
+        with Image.open(os.path.join(RANK_PATH, f'{name}.png')) as asset:
+            icon = asset.convert('RGBA')
+        if icon.width != size:
+            icon = icon.resize((size, size), Image.Resampling.LANCZOS)
+        _rank_icons[key] = icon
+    return icon
+
+
+def _rate_text(score: float) -> str:
+    """The rate as both history charts print it, so the badge is centred on the very string the
+    row draws."""
+    return f'{float(score):.2f}%'
+
+
+def _draw_rank_icon(canvas: Image.Image, score: float, y: int) -> None:
+    """The rate rank badge, in the free lane between the MC/PP counter and the rate: its right
+    edge RANK_ICON_GAP short of the rate's left edge and its centre on the rate glyphs' own
+    centre. The glyphs sit a little below a line's 'lm' anchor (digits carry no descenders), so
+    the badge is aligned to their measured ink box rather than to the anchor point. Both history
+    charts call this, so a row's badge never depends on which chart drew it."""
+    draw = ImageDraw.Draw(canvas)
+    _, top, _, bottom = draw.textbbox((RATE_X, y + ROW_H / 2 - 2), _rate_text(score),
+                                      font=font_bd.font_variant(size=40), anchor='lm')
+    canvas.alpha_composite(_rank_icon(score),
+                           (RATE_X - RANK_ICON_SIZE - RANK_ICON_GAP,
+                            round((top + bottom - RANK_ICON_SIZE) / 2)))
 
 
 def _rounded(img: Image.Image, radius: int = 12) -> Image.Image:
