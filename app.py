@@ -455,7 +455,7 @@ def print_menu(name: str) -> None:
     clear()
     print()
     print("  " + "=" * 58)
-    print("                  DJMAX 成绩图生成器v1.0.1")
+    print("                  DJMAX 成绩图生成器v1.1.0")
     print(f"                  当前账号：{name}")
     print("  " + "=" * 58)
     print()

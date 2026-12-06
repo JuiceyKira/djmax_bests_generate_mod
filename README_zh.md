@@ -221,3 +221,4 @@ exe 的打包流程见 [README-EXE.md](README-EXE.md) 的“构建”一节。
 ## 许可
 
 MIT License，见 [LICENSE](LICENSE)。数据与曲绘版权归 DJMAX / NEOWIZ 及 V-ARCHIVE 所有。
+谱面技巧标签来自 [행이봇](https://hang2bot.vercel.app/)
