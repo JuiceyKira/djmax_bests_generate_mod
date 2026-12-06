@@ -23,7 +23,7 @@ def __generate_single_song_sync(draw_pattern_text: bool, song: models.DMSongSimp
         (80, 178),
         "-" if song.score is None else "100%" if song.score == 100 else f"{song.score:.2f}%",
         font=font_bd,
-        fill='gray' if song.score is None else 'hotpink' if song.score == 100 else'darkorange' if song.score > 99.89 else 'orange' if song.score >= 99.5 else 'gold' if song.score >= 99 else 'yellow' if song.score >= 98.5 else 'greenyellow' if song.score >= 98 else 'lime' if song.score >= 97 else 'cyan' if song.score >= 96 else 'white',
+        fill=(128, 128, 128) if song.score is None else (255, 105, 180) if song.score == 100 else (255, 127, 80) if song.score > 99.89 else (255, 140, 0) if song.score >= 99.5 else (255, 165, 0) if song.score >= 99 else (255, 215, 0) if song.score >= 98 else (255, 255, 0) if song.score >= 97 else (240, 230, 140) if song.score >= 96 else (255, 255, 224) if song.score >= 96 else (255, 255, 240) if song.score >= 94 else (255, 255, 255),
         anchor="mm"
     )
 
