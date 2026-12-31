@@ -12,10 +12,10 @@ API the moment it is beaten. This module accumulates what can still be accumulat
     or that appeared contributes exactly one event (again at its `updatedAt`).
 
 Policies (agreed 2026-10-07, stamped design 2026-10-11):
-  - events fire on score/max-combo changes, reclassifications (is_new) and djpower recomputes.
-    A recompute or reclassification is not a play, but it changes the total and is recorded:
-    its row borrows the record's unchanged updatedAt for `datetime` and carries the discovery
-    moment in `observed_at`, so the intervening history is never rewritten;
+  - events fire on score/max-combo changes, reclassifications (is_new), djpower recomputes and
+    maxpower-only moves (a new song or a re-rated database moves the mode's maxpower with no
+    record changed: one adjustment row per moved mode, on its strongest logged chart, carries
+    the new maxpower into the log);
   - event time is the record's own `updatedAt`, never the observation time;
   - the event schema carries only what the log is for — chart keys, the replay state
     (score/max_combo/djpower/is_new), the row-displayed values (title/level/max_djpower) and
@@ -115,13 +115,15 @@ def update_history(username: str, texts: dict) -> int:
     the last snapshot. New rows are stamped in the same pass (their mode's total after the
     event, frozen with today's maxpower); out-of-order insertions additionally re-stamp the
     absorption region between the insertion point and the event that supersedes the inserted
-    value. A rewritten log lands a dated backup; a written snapshot triggers pruning to the
-    retention caps.
+    value. A maxpower move with no record change still lands as one adjustment row per moved
+    mode (`_maxpower_adjustments`). A rewritten log lands a dated backup; a written snapshot
+    triggers pruning to the retention caps.
     """
     observed_at = datetime.now(timezone.utc)
     last = _load_last_snapshot()
 
-    if last is None or str(last.get('username', '')).casefold() != username.casefold():
+    same_account = last is not None and str(last.get('username', '')).casefold() == username.casefold()
+    if not same_account:
         if last is not None:
             print(f'play history: primary account changed from {last["username"]!r} to '
                   f'{username!r}; seeding a fresh event stream')
@@ -141,18 +143,24 @@ def update_history(username: str, texts: dict) -> int:
                   'not treated as a play')
         kind = 'diffed'
 
-    maxpower = {b: api_handler.get_convert_constant(b)[1].quantize(_DECIMAL_QUANT)
-                for b in {int(row['button']) for row in new_rows}}
-    for row in new_rows:
-        row['maxpower'] = maxpower[int(row['button'])]
-        row['total_djpower'] = None
-        row['observed_at'] = observed_at
-
     # the stamping walk evolves ONE account's state: rows of other primary accounts are
     # immutable archive and must neither enter the pool nor be touched on write
     log = _load_events_df()
     me = log['username'].str.casefold() == username.casefold()
     log_me, log_other = log[me], log[~me]
+
+    maxpower = {b: api_handler.get_convert_constant(b)[1].quantize(_DECIMAL_QUANT)
+                for b in {int(row['button']) for row in new_rows} | {int(k) for k in texts}}
+    for row in new_rows:
+        row['maxpower'] = maxpower[int(row['button'])]
+        row['total_djpower'] = None
+        row['observed_at'] = observed_at
+    if kind == 'diffed':
+        # a maxpower-only change (a new song or a re-rated song database) moves every later
+        # total without touching any record: the diff fires for nothing, so each moved mode gets
+        # one adjustment row to carry the new maxpower into the log
+        new_rows.extend(_maxpower_adjustments(
+            username, log_me, maxpower, {int(row['button']) for row in new_rows}, observed_at))
     new_df = _normalize(pd.DataFrame(new_rows, columns=EVENT_COLUMNS))
     new_df = _drop_known_keys(new_df, log_me)            # classify: copies die, adjustments re-dated
     new_df = _drop_redundant_adjustments(new_df, log_me)  # state-based idempotency for re-fires
@@ -367,6 +375,39 @@ def _drop_redundant_adjustments(new_df: pd.DataFrame, log: pd.DataFrame) -> pd.D
         return (cur is not None and cur[0] == row.djpower and cur[1] == row.is_new)
 
     return new_df[~new_df.apply(redundant, axis=1)]
+
+
+def _maxpower_adjustments(username: str, log: pd.DataFrame, maxpower: dict[int, Decimal],
+                          covered: set[int], observed_at: datetime) -> list[dict]:
+    """One adjustment row per mode whose maxpower moved while no record did.
+
+    A new song or a re-rated song database moves the mode's maxpower - and with it every later
+    row's convert constant - without changing a single record, so the snapshot diff has nothing
+    to fire on. The row lands at the observation moment on that mode's strongest logged chart
+    (its state is unchanged, so the replay's raw sums stay the same and only the coefficient
+    moves), which makes the replay carry the new maxpower from there on. `covered` holds the
+    modes the diff's own rows already carry a current maxpower for; a mode with no logged row
+    has no pool to move and yields none; a mode already on the current maxpower yields none, so
+    re-running the same refresh is a no-op."""
+    rows = []
+    if log.empty:
+        return rows
+    for bmode, mp in sorted(maxpower.items()):
+        if bmode in covered:
+            continue
+        mode = log[log['button'] == bmode].sort_values(_SORT_KEYS, kind='stable')
+        if mode.empty or _as_decimal(mode.iloc[-1]['maxpower']) == mp:
+            continue
+        chart = mode.sort_values(['djpower', 'datetime'], kind='stable').iloc[-1]
+        rows.append({'username': username, 'songid': int(chart['songid']),
+                     'title': chart['title'], 'button': bmode, 'pattern': chart['pattern'],
+                     'level': int(chart['level']), 'is_new': bool(chart['is_new']),
+                     'datetime': observed_at, 'observed_at': observed_at,
+                     'score': float(chart['score']), 'max_combo': bool(chart['max_combo']),
+                     'djpower': float(chart['djpower']),
+                     'max_djpower': float(chart['max_djpower']),
+                     'total_djpower': None, 'maxpower': mp})
+    return rows
 
 
 def _absorption_stamp_set(combined: pd.DataFrame, new_pos: set) -> set:

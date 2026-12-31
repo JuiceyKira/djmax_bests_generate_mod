@@ -20,6 +20,12 @@ signature/info line; then
      rank badge (assets/rank, chosen by the rate bands below), score (result + increment) and
      djpower (result) plus the mode-total increase the play caused on the right.
 
+A maxpower change the log records (a new era's first row) also adds one row per mode to that
+day, drawn under the day's plays and adjustment rows: a COEFFICIENT ADJUST row — the mode's
+button badge, the placeholder jacket in the dlc bar's fallback colour, and on the right ADJ and
+the effect the coefficient change alone had on the mode's total (`last total × old maxpower /
+new maxpower − last total`, skipped when the old era's total was 0).
+
 Two windows pick which plays those sections hold, both sliced from the newest play backwards:
 `recent100 = True` takes the latest MAX_ROWS plays; `recent100 = False` takes one whole play day —
 the latest day holding a record in any mode, or, when `date` is given, the latest such day on or
@@ -490,31 +496,119 @@ def _draw_record_row(canvas: Image.Image, row, cover: Image.Image, y: int,
     draw.line([LEFT, y + ROW_H - 1, RIGHT, y + ROW_H - 1], fill=(255, 255, 255, 36), width=2)
 
 
+def _coefficient_rows(rows) -> dict:
+    """The rows a maxpower change adds to the chart: for every row of the displayed stream that
+    is the first of a new maxpower era, the part of the step the coefficient alone caused —
+    `last total × (old maxpower / new maxpower) − last total`, the last total being the closing
+    total of the era that just ended (the row's `prev_total_djpower`). One row per mode per
+    change, dated to that transition row's own day, skipped when the old era's total was 0 (or
+    there was no old era). Returns {UTC day: [(datetime, button, effect), ...]} in mode order;
+    the snapshot path has no prev_* columns (a single snapshot has no era to compare), so it
+    yields an empty map."""
+    if (rows is None or rows.empty or 'prev_maxpower' not in rows.columns
+            or 'prev_total_djpower' not in rows.columns):
+        return {}
+    out: dict = {}
+    for row in rows.itertuples():
+        if (pd.isna(row.prev_maxpower) or row.prev_maxpower is None or row.maxpower is None
+                or row.prev_maxpower == row.maxpower or row.maxpower == 0
+                or pd.isna(row.prev_total_djpower) or row.prev_total_djpower in (None, 0)):
+            continue
+        last = Decimal(row.prev_total_djpower)
+        effect = util.cut_digits(
+            last * (Decimal(row.prev_maxpower) / Decimal(row.maxpower)) - last, 4)
+        if effect != 0:
+            out.setdefault(row.datetime.date(), []).append(
+                (row.datetime, int(row.button), effect))
+    for day, items in out.items():
+        items.sort(key=lambda item: item[1])
+    return out
+
+
+def _draw_coefficient_row(canvas: Image.Image, when, button: int, effect, cover: Image.Image,
+                          y: int) -> None:
+    """A coefficient-change row: the mode's button badge (with the change's local time under
+    it), the placeholder jacket with the dlc bar in its fallback colour, the title, and on the
+    right only ADJ and the effect the coefficient change had on the mode's total — no score, no
+    djpower, no counter. The mode-total gain this row accounts for is the row's own effect."""
+    draw = ImageDraw.Draw(canvas)
+    top = y + (ROW_H - 84) // 2
+    _badge(canvas, LEFT, y + (ROW_H - 46) // 2, 70, 46,
+           constants.BMODE_COLOR[int(button)], f'{int(button)}B', font_bd.font_variant(size=30))
+    canvas.alpha_composite(cover.resize((84, 84)).convert('RGBA'), (LEFT + 88, top))
+    draw.rectangle([LEFT + 172, top, LEFT + 174, top + 83],
+                   fill=constants.DLC_COLOR.get(None, 'white'))
+    draw.text((LEFT + 35, y + ROW_H - 6), when.tz_convert(TIMEZONE).strftime('%H:%M'),
+              font=font_rg.font_variant(size=26), fill='darkgrey', anchor='ms')
+    draw.text((LEFT + 312, y + ROW_H / 2 - 2), 'COEFFICIENT ADJUST',
+              font=font_rg.font_variant(size=40), fill='white', anchor='lm')
+    draw.text((1590, y + ROW_H / 2 - 2), 'ADJ', font=font_rg.font_variant(size=36),
+              fill=(130, 130, 130), anchor='lm')
+    gain_text = f'+{effect}' if effect > 0 else f'{effect}'
+    draw.text((1980, y + ROW_H / 2 - 2), gain_text, font=font_rg.font_variant(size=36),
+              fill=constants.BMODE_COLOR[int(button)], anchor='lm')
+    draw.line([LEFT, y + ROW_H - 1, RIGHT, y + ROW_H - 1], fill=(255, 255, 255, 36), width=2)
+
+
+def _negligible_gain(gain) -> bool:
+    """True for a gain a row does not need to show: zero, or the era-boundary rounding residue
+    (at most 0.0001 in magnitude). Both totals are floored to 4 decimals before the era
+    restatement, and the restated total's floor error is scaled by old mp / new mp, so the
+    residue stays under 0.0001 — 0 or -0.0001 when maxpower rises, +0.0001 possible only when it
+    falls. An exact 0 is a reclassification that leaves the total untouched (the chart landed
+    outside both pools), so it earns no row either."""
+    if pd.isna(gain):
+        return False
+    value = abs(Decimal(str(gain)))
+    return value <= Decimal('0.0001')
+
+
 async def _render(username: str, recent, totals, *, show_deltas: bool, show_gain: bool,
                   prefer=None, extras: dict | None = None) -> Image.Image:
     """The shared drawing core: the header band, mode totals and then one section per play day —
     each with its date title, that day's counts and the column header over its rows — newest day
-    first, the rows inside a day newest first. `prefer` narrows the day whose gain the mode columns
-    report (already resolved by the caller, so None means "the latest day with records"); `extras`
-    maps (songid, button, pattern) to (floor name, max djpower), drawn under the pattern badge and
-    under the djpower value; an empty/None mapping leaves those lines out."""
+    first; inside a day its newest plays first, then its adjustment rows, then the coefficient-
+    change rows. An adjustment row whose gain is zero or only the coefficient-floor residue
+    (±0.0001) is left out, and so is a day left with no rows that way. `prefer` narrows the day
+    whose gain the mode columns report (already resolved by the caller, so None means "the latest
+    day with records"); `extras` maps (songid, button, pattern) to (floor name, max djpower),
+    drawn under the pattern badge and under the djpower value; an empty/None mapping leaves those
+    lines out."""
     if recent.empty:
         raise ValueError(f'no play records for {username!r} — run `python refresh.py` first')
 
     # the days in play order, newest first (the caller already applied the recent100/date window)
     day_groups = [(day, group)
                   for day, group in recent.groupby(recent['datetime'].dt.date, sort=False)]
+    coeff_rows = _coefficient_rows(recent)
 
     if show_gain:
         mode_info = _mode_total_gains(totals, prefer)
     else:
         mode_info = _mode_totals_snapshot(totals)
 
+    # each day's rows, grouped: newest plays first, then the chart's adjustment rows, then the
+    # coefficient-change rows (the earliest of the three) — a stable sort keeps the frame's own
+    # order for same-kind, same-time rows; an adjustment row that carries only the coefficient
+    # floor residue (`±0.0001`) is left out
+    day_items = []
+    for day, group in day_groups:
+        items = [(2, row.datetime, row)
+                 for row in group.itertuples() if not row.is_adjustment]
+        items += [(1, row.datetime, row)
+                  for row in group.itertuples()
+                  if row.is_adjustment and not _negligible_gain(row.total_gain)]
+        items += [(0, when, (when, button, effect))
+                  for when, button, effect in coeff_rows.get(day, ())]
+        items.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        if items:                      # a day whose only rows were residue adjustments is gone
+            day_items.append((day, group, items))
+
     # the header band is 330 tall; the section reports its own height, so it is drawn first and the
     # day sections are laid out below whatever it used
-    rows_total = sum(len(group) for _, group in day_groups)
+    rows_total = sum(len(items) for _, _, items in day_items)
     height = (330 + TOP_PAD + 164 + SECTION1_GAP
-              + len(day_groups) * (TITLE_H + HEADER_ROW_H)
+              + len(day_items) * (TITLE_H + HEADER_ROW_H)
               + rows_total * ROW_H
               + BOTTOM_PAD)
 
@@ -526,8 +620,9 @@ async def _render(username: str, recent, totals, *, show_deltas: bool, show_gain
     section1_h = _draw_button_summary(canvas, mode_info, 260 + TOP_PAD, show_gain=show_gain)
     y = 330 + TOP_PAD + section1_h + SECTION1_GAP
     covers: dict[int, Image.Image] = {}
+    dummy_cover = api_handler._placeholder_cover()
 
-    for day, group in day_groups:
+    for day, group, items in day_items:
         # the three counts describe the day's plays: adjustment rows are not plays, so they stay
         # out of all of them (an adjustment carries a score and a max_combo of its own that the
         # day must not credit as new records)
@@ -538,11 +633,15 @@ async def _render(username: str, recent, totals, *, show_deltas: bool, show_gain
                         y)
         _draw_column_header(canvas, y + TITLE_H)
         y += TITLE_H + HEADER_ROW_H
-        for row in group.itertuples():
-            if row.songid not in covers:
-                covers[row.songid] = await api_handler.get_cover(int(row.songid))
-            _draw_record_row(canvas, row, covers[row.songid], y, show_deltas=show_deltas,
-                             extras=extras)
+        for kind, _, payload in items:
+            if kind == 0:
+                _draw_coefficient_row(canvas, payload[0], payload[1], payload[2], dummy_cover, y)
+            else:
+                row = payload
+                if row.songid not in covers:
+                    covers[row.songid] = await api_handler.get_cover(int(row.songid))
+                _draw_record_row(canvas, row, covers[row.songid], y, show_deltas=show_deltas,
+                                 extras=extras)
             y += ROW_H
 
     return canvas

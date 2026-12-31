@@ -115,7 +115,7 @@ def assemble_background(data: models.DMBests, is_max: bool,
     if is_max or data.total_djpower == 10000:
         # full power: the theoretical set by definition, and a player only when the total hit
         # the cap — the whole number in white, with no grey decimal to append
-        draw.text((1535, 375), f"10000.0000", font=font_rg, fill='white', anchor="lm")
+        draw.text((1535, 375), f"10000", font=font_rg, fill=djpower_color, anchor="lm")
     else:
         # Only draw interger with white and djpower color
         str_djpower = str(round(data.total_djpower, 4))
